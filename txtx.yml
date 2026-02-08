@@ -3,15 +3,17 @@ name: escrow_testing
 id: escrowtesting
 runbooks:
   - name: deployment
-    description: Deploy programs
+    description: Deploy programs and set up test accounts
     location: runbooks/deployment
 environments:
   localnet:
-      network_id: localnet
-      rpc_api_url: http://127.0.0.1:8899
+    network_id: localnet
+    rpc_api_url: http://127.0.0.1:8899
+    authority_keypair_json: ~/.config/solana/id.json
+    program_id: Hhh4qyc2FGgVrz58RrSzNkBwdRf6opJtT3C5ABTmJgSx
+    maker_pubkey: A8uiSZgsACKjQwB3dkNz9USAEKYgw7mkfUmZfFqnSzqM
+    taker_pubkey: FTYVZiFjYteMa9TY8rNdesgtNCGcCP2GRrXgKyKDbUZr
   devnet:
-      network_id: devnet
-      rpc_api_url: https://api.devnet.solana.com
-      payer_keypair_json: ~/.config/solana/id.json
-      authority_keypair_json: ~/.config/solana/id.json
-
+    network_id: devnet
+    rpc_api_url: https://api.devnet.solana.com
+    authority_keypair_json: ~/.config/solana/id.json

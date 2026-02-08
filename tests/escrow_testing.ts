@@ -2,22 +2,25 @@ import * as anchor from "@coral-xyz/anchor";
 import { Program, BN } from "@coral-xyz/anchor";
 import { EscrowTesting } from "../target/types/escrow_testing";
 import {
-  createMint,
-  createAssociatedTokenAccount,
-  mintTo,
   getAssociatedTokenAddressSync,
   getAccount,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
-import {
-  Keypair,
-  PublicKey,
-  LAMPORTS_PER_SOL,
-  ConfirmOptions,
-} from "@solana/web3.js";
+import { Keypair, PublicKey, ConfirmOptions } from "@solana/web3.js";
 import { expect } from "chai";
+import * as fs from "fs";
+import * as path from "path";
 
 const confirmOpts: ConfirmOptions = { commitment: "confirmed" };
+
+const USDC_MINT = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+const USDT_MINT = new PublicKey("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB");
+
+function loadKeypair(name: string): Keypair {
+  const filePath = path.join(__dirname, "fixtures", `${name}.json`);
+  const raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+  return Keypair.fromSecretKey(Uint8Array.from(raw));
+}
 
 describe("escrow_testing", () => {
   const provider = anchor.AnchorProvider.env();
@@ -25,34 +28,21 @@ describe("escrow_testing", () => {
   const program = anchor.workspace.escrowTesting as Program<EscrowTesting>;
   const connection = provider.connection;
 
-  const maker = Keypair.generate();
-  const taker = Keypair.generate();
-  let mintA: PublicKey;
-  let mintB: PublicKey;
-  let makerAtaA: PublicKey;
-  let takerAtaB: PublicKey;
+  const maker = loadKeypair("maker");
+  const taker = loadKeypair("taker");
+  const mintA = USDC_MINT;
+  const mintB = USDT_MINT;
+
+  const makerAtaA = getAssociatedTokenAddressSync(mintA, maker.publicKey);
+  const takerAtaB = getAssociatedTokenAddressSync(mintB, taker.publicKey);
 
   const seed = new BN(1);
   const depositAmount = new BN(10_000_000);
   const receiveAmount = new BN(5_000_000);
-  const decimals = 6;
-
-  async function airdrop(to: PublicKey, amount: number) {
-    const latestBlockhash = await connection.getLatestBlockhash();
-    const sig = await connection.requestAirdrop(to, amount);
-    await connection.confirmTransaction(
-      { signature: sig, ...latestBlockhash },
-      "confirmed"
-    );
-  }
 
   function getEscrowPda(makerKey: PublicKey, escrowSeed: BN): PublicKey {
     return PublicKey.findProgramAddressSync(
-      [
-        Buffer.from("escrow"),
-        makerKey.toBuffer(),
-        escrowSeed.toArrayLike(Buffer, "le", 8),
-      ],
+      [Buffer.from("escrow"), makerKey.toBuffer(), escrowSeed.toArrayLike(Buffer, "le", 8)],
       program.programId
     )[0];
   }
@@ -60,69 +50,6 @@ describe("escrow_testing", () => {
   function getVaultAta(escrow: PublicKey, mint: PublicKey): PublicKey {
     return getAssociatedTokenAddressSync(mint, escrow, true);
   }
-
-  before(async () => {
-    await airdrop(maker.publicKey, 10 * LAMPORTS_PER_SOL);
-    await airdrop(taker.publicKey, 10 * LAMPORTS_PER_SOL);
-
-    mintA = await createMint(
-      connection,
-      maker,
-      maker.publicKey,
-      null,
-      decimals,
-      undefined,
-      confirmOpts
-    );
-
-    mintB = await createMint(
-      connection,
-      taker,
-      taker.publicKey,
-      null,
-      decimals,
-      undefined,
-      confirmOpts
-    );
-
-    makerAtaA = await createAssociatedTokenAccount(
-      connection,
-      maker,
-      mintA,
-      maker.publicKey,
-      confirmOpts
-    );
-
-    takerAtaB = await createAssociatedTokenAccount(
-      connection,
-      taker,
-      mintB,
-      taker.publicKey,
-      confirmOpts
-    );
-
-    await mintTo(
-      connection,
-      maker,
-      mintA,
-      makerAtaA,
-      maker,
-      100_000_000,
-      undefined,
-      confirmOpts
-    );
-
-    await mintTo(
-      connection,
-      taker,
-      mintB,
-      takerAtaB,
-      taker,
-      100_000_000,
-      undefined,
-      confirmOpts
-    );
-  });
 
   it("make", async () => {
     const escrow = getEscrowPda(maker.publicKey, seed);

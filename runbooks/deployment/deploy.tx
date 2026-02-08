@@ -1,0 +1,46 @@
+addon "svm" {
+    rpc_api_url = input.rpc_api_url
+    network_id = input.network_id
+}
+
+signer "deployer" "svm::secret_key" {
+    keypair_json = input.authority_keypair_json
+}
+
+action "setup" "svm::setup_surfnet" {
+    description = "Deploy program and set up test accounts"
+
+    deploy_program {
+        program_id = input.program_id
+        binary_path = "./target/deploy/escrow_testing.so"
+        authority = signer.deployer.public_key
+        idl_path = "./target/idl/escrow_testing.json"
+    }
+
+    set_account {
+        public_key = input.maker_pubkey
+        lamports = 10000000000
+    }
+
+    set_account {
+        public_key = input.taker_pubkey
+        lamports = 10000000000
+    }
+
+    set_token_account {
+        public_key = input.maker_pubkey
+        token = "usdc"
+        amount = 100000000
+    }
+
+    set_token_account {
+        public_key = input.taker_pubkey
+        token = "usdt"
+        amount = 100000000
+    }
+}
+
+output "program_id" {
+    description = "Deployed escrow program ID"
+    value = input.program_id
+}
