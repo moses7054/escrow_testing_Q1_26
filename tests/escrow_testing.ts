@@ -3,8 +3,6 @@ import { Program, BN } from "@coral-xyz/anchor";
 import { EscrowTesting } from "../target/types/escrow_testing";
 import {
   createMint,
-  createAssociatedTokenAccount,
-  mintTo,
   getAssociatedTokenAddressSync,
   getAccount,
   TOKEN_PROGRAM_ID,
@@ -18,6 +16,62 @@ import {
 import { expect } from "chai";
 
 const confirmOpts: ConfirmOptions = { commitment: "confirmed" };
+const RPC_URL = "http://127.0.0.1:8899";
+
+async function surfnetRpc(method: string, params: any): Promise<any> {
+  const res = await fetch(RPC_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const json = await res.json();
+  if (json.error) throw new Error(`${method}: ${JSON.stringify(json.error)}`);
+  return json;
+}
+
+async function fundSol(pubkey: PublicKey, lamports: number) {
+  return surfnetRpc("surfnet_setAccount", [
+    pubkey.toBase58(),
+    {
+      lamports,
+      owner: "11111111111111111111111111111111",
+      executable: false,
+      data: "",
+      rentEpoch: 0,
+    },
+  ]);
+}
+
+async function fundTokenAccount(
+  owner: PublicKey,
+  mint: PublicKey,
+  amount: number
+) {
+  return surfnetRpc("surfnet_setTokenAccount", [
+    owner.toBase58(),
+    mint.toBase58(),
+    { amount },
+  ]);
+}
+
+function getEscrowPda(
+  programId: PublicKey,
+  makerKey: PublicKey,
+  escrowSeed: BN
+): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [
+      Buffer.from("escrow"),
+      makerKey.toBuffer(),
+      escrowSeed.toArrayLike(Buffer, "le", 8),
+    ],
+    programId
+  )[0];
+}
+
+function getVaultAta(escrow: PublicKey, mint: PublicKey): PublicKey {
+  return getAssociatedTokenAddressSync(mint, escrow, true);
+}
 
 describe("escrow_testing", () => {
   const provider = anchor.AnchorProvider.env();
@@ -37,33 +91,11 @@ describe("escrow_testing", () => {
   const receiveAmount = new BN(5_000_000);
   const decimals = 6;
 
-  async function airdrop(to: PublicKey, amount: number) {
-    const latestBlockhash = await connection.getLatestBlockhash();
-    const sig = await connection.requestAirdrop(to, amount);
-    await connection.confirmTransaction(
-      { signature: sig, ...latestBlockhash },
-      "confirmed"
-    );
-  }
-
-  function getEscrowPda(makerKey: PublicKey, escrowSeed: BN): PublicKey {
-    return PublicKey.findProgramAddressSync(
-      [
-        Buffer.from("escrow"),
-        makerKey.toBuffer(),
-        escrowSeed.toArrayLike(Buffer, "le", 8),
-      ],
-      program.programId
-    )[0];
-  }
-
-  function getVaultAta(escrow: PublicKey, mint: PublicKey): PublicKey {
-    return getAssociatedTokenAddressSync(mint, escrow, true);
-  }
-
   before(async () => {
-    await airdrop(maker.publicKey, 10 * LAMPORTS_PER_SOL);
-    await airdrop(taker.publicKey, 10 * LAMPORTS_PER_SOL);
+    await Promise.all([
+      fundSol(maker.publicKey, 10 * LAMPORTS_PER_SOL),
+      fundSol(taker.publicKey, 10 * LAMPORTS_PER_SOL),
+    ]);
 
     mintA = await createMint(
       connection,
@@ -85,47 +117,17 @@ describe("escrow_testing", () => {
       confirmOpts
     );
 
-    makerAtaA = await createAssociatedTokenAccount(
-      connection,
-      maker,
-      mintA,
-      maker.publicKey,
-      confirmOpts
-    );
+    await Promise.all([
+      fundTokenAccount(maker.publicKey, mintA, 100_000_000),
+      fundTokenAccount(taker.publicKey, mintB, 100_000_000),
+    ]);
 
-    takerAtaB = await createAssociatedTokenAccount(
-      connection,
-      taker,
-      mintB,
-      taker.publicKey,
-      confirmOpts
-    );
-
-    await mintTo(
-      connection,
-      maker,
-      mintA,
-      makerAtaA,
-      maker,
-      100_000_000,
-      undefined,
-      confirmOpts
-    );
-
-    await mintTo(
-      connection,
-      taker,
-      mintB,
-      takerAtaB,
-      taker,
-      100_000_000,
-      undefined,
-      confirmOpts
-    );
+    makerAtaA = getAssociatedTokenAddressSync(mintA, maker.publicKey);
+    takerAtaB = getAssociatedTokenAddressSync(mintB, taker.publicKey);
   });
 
   it("make", async () => {
-    const escrow = getEscrowPda(maker.publicKey, seed);
+    const escrow = getEscrowPda(program.programId, maker.publicKey, seed);
     const vault = getVaultAta(escrow, mintA);
 
     await program.methods
@@ -154,7 +156,7 @@ describe("escrow_testing", () => {
   });
 
   it("take", async () => {
-    const escrow = getEscrowPda(maker.publicKey, seed);
+    const escrow = getEscrowPda(program.programId, maker.publicKey, seed);
     const vault = getVaultAta(escrow, mintA);
     const takerAtaA = getAssociatedTokenAddressSync(mintA, taker.publicKey);
     const makerAtaB = getAssociatedTokenAddressSync(mintB, maker.publicKey);
@@ -185,7 +187,9 @@ describe("escrow_testing", () => {
     expect(Number(makerAtaBAccount.amount)).to.equal(receiveAmount.toNumber());
 
     const takerAtaBAfter = await getAccount(connection, takerAtaB);
-    expect(Number(takerAtaBBefore.amount) - Number(takerAtaBAfter.amount)).to.equal(receiveAmount.toNumber());
+    expect(
+      Number(takerAtaBBefore.amount) - Number(takerAtaBAfter.amount)
+    ).to.equal(receiveAmount.toNumber());
 
     const escrowAccount = await connection.getAccountInfo(escrow);
     expect(escrowAccount).to.be.null;
@@ -198,7 +202,11 @@ describe("escrow_testing", () => {
     const refundSeed = new BN(2);
 
     before(async () => {
-      const escrow = getEscrowPda(maker.publicKey, refundSeed);
+      const escrow = getEscrowPda(
+        program.programId,
+        maker.publicKey,
+        refundSeed
+      );
       const vault = getVaultAta(escrow, mintA);
 
       await program.methods
@@ -217,7 +225,11 @@ describe("escrow_testing", () => {
     });
 
     it("refund", async () => {
-      const escrow = getEscrowPda(maker.publicKey, refundSeed);
+      const escrow = getEscrowPda(
+        program.programId,
+        maker.publicKey,
+        refundSeed
+      );
       const vault = getVaultAta(escrow, mintA);
 
       const makerAtaABefore = await getAccount(connection, makerAtaA);
@@ -236,7 +248,9 @@ describe("escrow_testing", () => {
         .rpc(confirmOpts);
 
       const makerAtaAAfter = await getAccount(connection, makerAtaA);
-      expect(Number(makerAtaAAfter.amount) - Number(makerAtaABefore.amount)).to.equal(depositAmount.toNumber());
+      expect(
+        Number(makerAtaAAfter.amount) - Number(makerAtaABefore.amount)
+      ).to.equal(depositAmount.toNumber());
 
       const escrowAccount = await connection.getAccountInfo(escrow);
       expect(escrowAccount).to.be.null;
